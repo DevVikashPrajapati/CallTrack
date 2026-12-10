@@ -41,15 +41,14 @@ class RecorderService : Service() {
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onStartCommand(i: Intent?, f: Int, id: Int): Int {
+        if (i?.getBooleanExtra("stop", false) == true) { stopSelf(); return START_NOT_STICKY }
         val ch = "rec"
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(ch, "Call recording", NotificationManager.IMPORTANCE_LOW))
-        val n: Notification = Notification.Builder(this, ch).setContentTitle("Call recording ready")
-            .setContentText("Call ke dauran record hoga, call khatam hone par upload").setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
+        val n: Notification = Notification.Builder(this, ch).setContentTitle("Auto-record ON")
+            .setContentText("Har call (incoming/outgoing) record hogi, call khatam hone par upload").setSmallIcon(android.R.drawable.ic_btn_speak_now).build()
         if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) else startForeground(1, n)
         if (cb == null) listen()
-        // safety: if the call never connects, stop after 2 minutes
-        ui.postDelayed({ if (!wasOffhook) stopSelf() }, 120_000)
         return START_NOT_STICKY
     }
 
@@ -97,31 +96,37 @@ class RecorderService : Service() {
         val endedAt = System.currentTimeMillis()
         try { rec?.stop() } catch (e: Exception) {}
         try { rec?.release() } catch (e: Exception) {}
-        rec = null
+        rec = null; wasOffhook = false
         val f = file; file = null
-        val (name, number, placedAt) = Prefs.pending(this)
+        val (pName, pNum, placedAt) = Prefs.pending(this)
         // give Android a moment to write the call log entry, then read the real duration
         ui.postDelayed({
             var dur = ((endedAt - startedAt) / 1000).toInt(); var status = if (dur > 3) "answered" else "not_answered"
-            var started = if (placedAt > 0) placedAt else startedAt
+            var started = startedAt
+            var number = ""; var name = ""; var direction = "outgoing"
             try {
-                contentResolver.query(CallLog.Calls.CONTENT_URI, arrayOf(CallLog.Calls.DURATION, CallLog.Calls.DATE, CallLog.Calls.NUMBER),
-                    "${CallLog.Calls.TYPE} = ?", arrayOf(CallLog.Calls.OUTGOING_TYPE.toString()), "${CallLog.Calls.DATE} DESC LIMIT 1")?.use {
+                contentResolver.query(CallLog.Calls.CONTENT_URI,
+                    arrayOf(CallLog.Calls.DURATION, CallLog.Calls.DATE, CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.CACHED_NAME),
+                    null, null, "${CallLog.Calls.DATE} DESC LIMIT 1")?.use {
                     if (it.moveToFirst()) {
-                        dur = it.getInt(0); started = it.getLong(1)
+                        dur = it.getInt(0); started = it.getLong(1); number = it.getString(2) ?: ""
+                        direction = if (it.getInt(3) == CallLog.Calls.INCOMING_TYPE) "incoming" else "outgoing"
+                        name = it.getString(4) ?: ""
                         status = if (dur > 0) "answered" else "not_answered"
                     }
                 }
             } catch (e: Exception) {}
+            // calls placed from the app know the contact name
+            if (name.isEmpty() && pNum.isNotEmpty() && number.takeLast(8) == pNum.filter { c -> c.isDigit() }.takeLast(8)) name = pName
+            if (number.isEmpty()) number = "unknown"
             if (f != null && f.exists() && f.length() > 0) {
                 val req = OneTimeWorkRequestBuilder<UploadWorker>()
                     .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-                    .setInputData(workDataOf("path" to f.absolutePath, "name" to name, "number" to number,
+                    .setInputData(workDataOf("path" to f.absolutePath, "name" to name, "number" to number, "direction" to direction,
                         "started" to started, "duration" to dur, "status" to status))
                     .build()
                 WorkManager.getInstance(this).enqueue(req)
             }
-            stopSelf()
         }, 1500)
     }
 

@@ -39,7 +39,14 @@ class MainActivity : AppCompatActivity() {
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         top.addView(search, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)); top.addView(settings)
         list = RecyclerView(this).apply { layoutManager = LinearLayoutManager(this@MainActivity) }
-        root.addView(top); root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+        val on = Button(this).apply { text = "● Auto-record ON"; setOnClickListener {
+            ContextCompat.startForegroundService(this@MainActivity, Intent(this@MainActivity, RecorderService::class.java))
+            Toast.makeText(this@MainActivity, "Ab har call record hogi", Toast.LENGTH_LONG).show() } }
+        val off = Button(this).apply { text = "■ OFF"; setOnClickListener {
+            startService(Intent(this@MainActivity, RecorderService::class.java).putExtra("stop", true)) } }
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        bar.addView(on, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f)); bar.addView(off, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(top); root.addView(bar); root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
         search.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(e: Editable?) { filter(e.toString()) }

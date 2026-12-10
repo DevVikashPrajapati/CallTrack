@@ -39,7 +39,7 @@ class UploadWorker(ctx: Context, p: WorkerParameters) : Worker(ctx, p) {
                 Prefs.setStored(applicationContext, path, stored)
             }
             val j = JSONObject().put("contact_name", inputData.getString("name") ?: "").put("number", inputData.getString("number") ?: "unknown")
-                .put("direction", "outgoing").put("started", inputData.getLong("started", System.currentTimeMillis()) / 1000.0)
+                .put("direction", inputData.getString("direction") ?: "outgoing").put("started", inputData.getLong("started", System.currentTimeMillis()) / 1000.0)
                 .put("duration", inputData.getInt("duration", 0)).put("status", inputData.getString("status") ?: "").put("recording", stored)
             val (code, _) = call("POST", "/vault/api/calls", j.toString().toByteArray(), true)
             if (code == 401) return Result.failure()           // token wrong/revoked: keep file, user must fix settings
