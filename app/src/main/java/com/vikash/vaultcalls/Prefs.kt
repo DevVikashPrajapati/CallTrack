@@ -11,6 +11,14 @@ object Prefs {
     /** 4 = VOICE_CALL (both sides), 3 = VOICE_DOWNLINK, 2 = VOICE_UPLINK, 1 = MIC */
     fun source(c: Context) = sp(c).getInt("source", 4)
     fun setSource(c: Context, v: Int) = sp(c).edit().putInt("source", v).apply()
+    fun paired(c: Context) = sp(c).getBoolean("paired", false)
+    fun setPaired(c: Context, v: Boolean) = sp(c).edit().putBoolean("paired", v).apply()
+    /** shared secret between the app and its shell helper process */
+    fun secret(c: Context): String {
+        var s = sp(c).getString("secret", null)
+        if (s == null) { s = java.util.UUID.randomUUID().toString().replace("-", ""); sp(c).edit().putString("secret", s).apply() }
+        return s
+    }
     fun auto(c: Context) = sp(c).getBoolean("auto", false)
     fun setAuto(c: Context, v: Boolean) = sp(c).edit().putBoolean("auto", v).apply()
     fun setPending(c: Context, name: String, number: String) =

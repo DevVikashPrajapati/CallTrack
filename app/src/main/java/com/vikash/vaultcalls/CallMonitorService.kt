@@ -12,7 +12,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.ParcelFileDescriptor
 import android.provider.CallLog
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
@@ -33,6 +32,7 @@ class CallMonitorService : Service() {
     private var file: File? = null
     private var startedAt = 0L
     @Volatile private var started = false
+    @Volatile private var session: RecorderClient.Session? = null
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -48,7 +48,7 @@ class CallMonitorService : Service() {
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) else startForeground(1, n)
         AppState.monitoring = true
         if (cb == null) listen()
-        ShizukuBridge.bind(this)
+        if (Prefs.paired(this)) Thread { AdbHelper.startHelper(this) }.start()
         return START_STICKY
     }
 
@@ -80,15 +80,10 @@ class CallMonitorService : Service() {
         val f = File(filesDir, "call_${System.currentTimeMillis()}.wav")
         file = f; startedAt = System.currentTimeMillis(); started = false
         Thread {
-            val svc = ShizukuBridge.await(this, 5000)
-            if (svc == null) { AppState.last = "Shizuku ready nahi hai, is call ki recording nahi hui"; return@Thread }
-            try {
-                val pfd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE)
-                val err = svc.start(pfd, Prefs.source(this), 16000)
-                pfd.close()
-                if (err.isEmpty()) { started = true; AppState.recording = true; AppState.last = "Recording chal rahi hai..." }
-                else AppState.last = "Recording start nahi hui: $err"
-            } catch (e: Exception) { AppState.last = "Recording error: ${e.message}" }
+            if (RecorderClient.ping(this) < 0 && Prefs.paired(this)) AdbHelper.startHelper(this)
+            val (ses, err) = RecorderClient.start(this, f, Prefs.source(this), 16000)
+            if (ses == null) { AppState.last = "Recording start nahi hui: $err. Home mein Phone helper check karein"; return@Thread }
+            session = ses; started = true; AppState.recording = true; AppState.last = "Recording chal rahi hai..."
         }.start()
     }
 
@@ -97,7 +92,8 @@ class CallMonitorService : Service() {
         val f = file; file = null
         var result = ""
         if (started) {
-            try { result = ShizukuBridge.await(this, 1000)?.stop() ?: "" } catch (_: Exception) {}
+            try { result = session?.stop() ?: "" } catch (_: Exception) {}
+            session = null
             started = false; AppState.recording = false
         }
         val (pName, pNum) = Prefs.pending(this)

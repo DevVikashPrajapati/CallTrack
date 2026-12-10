@@ -149,11 +149,23 @@ private fun Title(text: String, sub: String? = null) {
 fun HomeScreen(goSettings: () -> Unit) {
     val ctx = LocalContext.current
     var tick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) { while (true) { ShizukuBridge.refresh(ctx); tick++; delay(1500) } }
+    LaunchedEffect(Unit) { while (true) { AppState.helperRunning = withContext(Dispatchers.IO) { RecorderClient.ping(ctx) } >= 0; tick++; delay(1500) } }
     val perms = remember(tick) { permsOk(ctx) }
     val serverOk = remember(tick) { Prefs.server(ctx).isNotEmpty() && Prefs.token(ctx).isNotEmpty() }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++ }
-    val sh = AppState.shizuku
+    var showPair by remember { mutableStateOf(false) }
+    var starting by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    if (showPair) AlertDialog(onDismissRequest = { showPair = false }, title = { Text("Helper pairing (sirf ek baar)") },
+        text = { Text("1. Phone Wi-Fi se connected ho.\n2. Settings > Developer options > Wireless debugging ON karein.\n3. 'Pair device with pairing code' dabayein. Wo dialog khula rehne dein.\n4. Notification shade kheenchein: 'Pairing code likhein' mein wo 6 digit code type karein.") },
+        confirmButton = { TextButton(onClick = {
+            showPair = false
+            AdbHelper.startDiscovery(ctx)
+            AdbHelper.postPairNotification(ctx, "Pairing dialog kholein, phir yahan code likhein", true)
+            ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }) { Text("Shuru karein") } },
+        dismissButton = { TextButton(onClick = { showPair = false }) { Text("Cancel") } })
 
     Column(Modifier.fillMaxSize()) {
         Title("Vault Calls", "Calls record karke apne server par bhejta hai")
@@ -185,19 +197,18 @@ fun HomeScreen(goSettings: () -> Unit) {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface), shape = RoundedCornerShape(20.dp)) {
                     Column(Modifier.padding(vertical = 6.dp)) {
                         StepRow("Permissions", "Contacts, Phone, Call log, Notifications", perms, "Allow") { launcher.launch(REQUIRED) }
-                        StepRow("Shizuku",
-                            when (sh) {
-                                ShizukuState.NOT_INSTALLED -> "Shizuku app install nahi hai"
-                                ShizukuState.NOT_RUNNING -> "Shizuku start nahi hai (Wireless debugging se start karein)"
-                                ShizukuState.NEED_PERMISSION -> "Shizuku chal raha hai, is app ko permission chahiye"
-                                ShizukuState.READY -> "Connected, call audio capture ke liye ready"
-                            }, sh == ShizukuState.READY,
-                            when (sh) { ShizukuState.NOT_INSTALLED -> "Get"; ShizukuState.NOT_RUNNING -> "Open"; else -> "Grant" }) {
-                            when (sh) {
-                                ShizukuState.NOT_INSTALLED -> ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/thedjchi/Shizuku/releases")))
-                                ShizukuState.NOT_RUNNING -> ctx.packageManager.getLaunchIntentForPackage(ShizukuBridge.PKG)?.let { ctx.startActivity(it) }
-                                else -> { ShizukuBridge.requestPermission() }
-                            }
+                        StepRow("Phone helper",
+                            when {
+                                AppState.helperRunning -> "Chal raha hai, call audio capture ke liye ready"
+                                starting -> "Start ho raha hai..."
+                                Prefs.paired(ctx) -> "Band hai. Wi-Fi + Wireless debugging ON karke Start dabayein"
+                                else -> "Ek baar pairing chahiye (Wireless debugging se)"
+                            } + (if (AppState.adbStatus.isNotEmpty() && !AppState.helperRunning) "\n" + AppState.adbStatus else ""),
+                            AppState.helperRunning, if (Prefs.paired(ctx)) "Start" else "Pair") {
+                            if (Prefs.paired(ctx)) {
+                                starting = true; AppState.adbStatus = ""
+                                scope.launch { val e = withContext(Dispatchers.IO) { AdbHelper.startHelper(ctx) }; AppState.adbStatus = e; starting = false }
+                            } else showPair = true
                         }
                         StepRow("Server", if (serverOk) Prefs.server(ctx) else "Server URL aur token daalein", serverOk, "Set up") { goSettings() }
                     }
