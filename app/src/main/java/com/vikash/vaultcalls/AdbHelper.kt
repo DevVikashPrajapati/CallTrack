@@ -1,5 +1,6 @@
 package com.vikash.vaultcalls
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,10 +9,11 @@ import android.app.RemoteInput
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.net.ConnectivityManager
+import android.content.pm.PackageManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.provider.Settings
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
@@ -19,8 +21,9 @@ import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import java.io.File
 import java.math.BigInteger
-import java.net.Inet4Address
+import java.io.IOException
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -72,7 +75,6 @@ object AdbHelper {
     private const val CH = "pair"
 
     // ---- find the pairing port Android shows in "Pair device with pairing code"
-    @Volatile var pairHost: String? = null
     @Volatile var pairPort = 0
     private var nsd: NsdManager? = null
     private var listener: NsdManager.DiscoveryListener? = null
@@ -87,12 +89,12 @@ object AdbHelper {
             override fun onDiscoveryStopped(t: String) {}
             override fun onStartDiscoveryFailed(t: String, e: Int) {}
             override fun onStopDiscoveryFailed(t: String, e: Int) {}
-            override fun onServiceLost(i: NsdServiceInfo) { pairHost = null; pairPort = 0 }
+            override fun onServiceLost(i: NsdServiceInfo) { pairPort = 0 }
             override fun onServiceFound(i: NsdServiceInfo) {
                 try {
                     m.resolveService(i, object : NsdManager.ResolveListener {
                         override fun onResolveFailed(s: NsdServiceInfo, e: Int) {}
-                        override fun onServiceResolved(s: NsdServiceInfo) { pairHost = s.host?.hostAddress; pairPort = s.port }
+                        override fun onServiceResolved(s: NsdServiceInfo) { if (listening(s.port)) pairPort = s.port }
                     })
                 } catch (_: Throwable) {}
             }
@@ -118,23 +120,26 @@ object AdbHelper {
     }
 
     fun pair(ctx: Context, code: String): String {
-        val host = pairHost; val port = pairPort
-        if (host == null || port == 0) return "Pairing port nahi mila. Settings mein 'Pair device with pairing code' dialog khula rakhein"
+        val port = pairPort
+        if (port == 0) return "Pairing port nahi mila. Settings mein 'Pair device with pairing code' dialog khula rakhein"
         return try {
-            if (AdbMgr.get(ctx).pair(host, port, code.trim())) { Prefs.setPaired(ctx, true); "" } else "Pairing fail (code galat ya dialog band ho gaya)"
+            if (AdbMgr.get(ctx).pair(LOOPBACK, port, code.trim())) { Prefs.setPaired(ctx, true); "" } else "Pairing fail (code galat ya dialog band ho gaya)"
         } catch (t: Throwable) { "Pairing error: ${t.javaClass.simpleName}: ${t.message}" }
     }
 
-    private fun wifiIp(c: Context): String? = try {
-        val cm = c.getSystemService(ConnectivityManager::class.java)
-        cm.getLinkProperties(cm.activeNetwork)?.linkAddresses?.map { it.address }?.firstOrNull { it is Inet4Address }?.hostAddress
-    } catch (_: Throwable) { null }
+    private const val LOOPBACK = "127.0.0.1"
+    private const val LOG = "/data/local/tmp/vaultcalls_rec.log"
+
+    /** True if something on THIS phone already listens on the port (rejects other devices found over mDNS). */
+    private fun listening(port: Int): Boolean = try {
+        ServerSocket().use { it.bind(InetSocketAddress(LOOPBACK, port), 1) }; false
+    } catch (_: IOException) { true }
 
     @Suppress("DEPRECATION")
-    private fun discoverConnect(c: Context, ms: Long): Pair<String, Int>? {
+    private fun discoverConnect(c: Context, ms: Long): Int {
         val m = c.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
         val latch = CountDownLatch(1)
-        var res: Pair<String, Int>? = null
+        var res = 0
         val l = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(t: String) {}
             override fun onDiscoveryStopped(t: String) {}
@@ -145,31 +150,59 @@ object AdbHelper {
                 try {
                     m.resolveService(i, object : NsdManager.ResolveListener {
                         override fun onResolveFailed(s: NsdServiceInfo, e: Int) {}
-                        override fun onServiceResolved(s: NsdServiceInfo) { res = (s.host?.hostAddress ?: "") to s.port; latch.countDown() }
+                        override fun onServiceResolved(s: NsdServiceInfo) { if (listening(s.port)) { res = s.port; latch.countDown() } }
                     })
                 } catch (_: Throwable) {}
             }
         }
-        try { m.discoverServices("_adb-tls-connect._tcp", NsdManager.PROTOCOL_DNS_SD, l) } catch (_: Throwable) { return null }
+        try { m.discoverServices("_adb-tls-connect._tcp", NsdManager.PROTOCOL_DNS_SD, l) } catch (_: Throwable) { return 0 }
         latch.await(ms, TimeUnit.MILLISECONDS)
         try { m.stopServiceDiscovery(l) } catch (_: Throwable) {}
         return res
     }
 
-    /** Ports that accept a connection on [ip] in the range wireless debugging normally picks from. */
-    private fun scanPorts(ip: String): List<Int> {
+    /** Open loopback ports in the range wireless debugging picks from. */
+    private fun scanPorts(): List<Int> {
         val open = java.util.Collections.synchronizedList(ArrayList<Int>())
-        val pool = Executors.newFixedThreadPool(128)
+        val pool = Executors.newFixedThreadPool(64)
         for (port in 30000..50000) pool.execute {
-            try { Socket().use { it.connect(InetSocketAddress(ip, port), 300); open.add(port) } } catch (_: Throwable) {}
+            try { Socket().use { it.connect(InetSocketAddress(LOOPBACK, port), 300); open.add(port) } } catch (_: Throwable) {}
         }
         pool.shutdown(); pool.awaitTermination(60, TimeUnit.SECONDS)
         return open.sorted()
     }
 
-    private fun tryConnect(m: AdbMgr, host: String, port: Int): Boolean = try { m.connect(host, port) } catch (_: Throwable) { false }
+    private fun tryConnect(m: AdbMgr, port: Int): Boolean = try { m.connect(LOOPBACK, port) } catch (_: Throwable) { false }
+
+    fun canToggleDebugging(c: Context) =
+        c.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
+
+    /** After the first successful start the app may switch wireless debugging back on itself (e.g. after a reboot). */
+    private fun enableWirelessDebugging(c: Context) {
+        if (!canToggleDebugging(c)) return
+        try {
+            val cr = c.contentResolver
+            if (Settings.Global.getInt(cr, "adb_wifi_enabled", 0) == 1) return
+            Settings.Global.putInt(cr, Settings.Global.ADB_ENABLED, 1)
+            Settings.Global.putInt(cr, "adb_wifi_enabled", 1)
+            Settings.Global.putLong(cr, "adb_allowed_connection_time", 0L)
+            Thread.sleep(1500)
+        } catch (_: Throwable) {}
+    }
+
+    private fun shell(m: AdbMgr, cmd: String): String {
+        val st = m.openStream("shell:$cmd")
+        val out = java.io.ByteArrayOutputStream()
+        try {
+            val inp = st.openInputStream(); val buf = ByteArray(1024)
+            while (true) { val n = inp.read(buf); if (n < 0) break; out.write(buf, 0, n) }
+        } catch (_: Throwable) {}   // the stream reports the remote close as an error
+        try { st.close() } catch (_: Throwable) {}
+        return out.toString().trim()
+    }
 
     /** Connects over wireless debugging and starts the shell helper unless it is already running. Blocking. */
+    @Synchronized
     fun startHelper(ctx: Context): String {
         val c = ctx.applicationContext
         val v = RecorderClient.ping(c)
@@ -178,24 +211,22 @@ object AdbHelper {
         val mgr = AdbMgr.get(c)
         try {
             if (!mgr.isConnected) {
-                var ok = false
-                val ip = wifiIp(c)
+                enableWirelessDebugging(c)
                 val found = discoverConnect(c, 4000)
-                if (found != null) ok = tryConnect(mgr, if (found.first.isEmpty() || found.first.contains(':')) (ip ?: found.first) else found.first, found.second)
-                if (!ok && ip != null) for (port in scanPorts(ip)) { if (tryConnect(mgr, ip, port)) { ok = true; break } }
-                if (!ok) ok = try { mgr.connectTls(c, 8000L) } catch (_: Throwable) { false }
-                if (!ok) return "Wireless debugging se connect nahi hua. Wi-Fi aur Wireless debugging ON hain? (ip=$ip)"
+                var ok = found != 0 && tryConnect(mgr, found)
+                if (!ok) for (port in scanPorts()) { if (tryConnect(mgr, port)) { ok = true; break } }
+                if (!ok) return "Wireless debugging se connect nahi hua. Wi-Fi aur Wireless debugging ON hain?"
             }
-            val cmd = "sh -c 'APK=\$(pm path ${c.packageName} | head -n1 | cut -d: -f2); " +
+            shell(mgr, "pm grant ${c.packageName} android.permission.WRITE_SECURE_SETTINGS 2>&1")
+            // a helper left over from an older install would still own the socket
+            shell(mgr, "pkill -x vaultcalls_rec; sleep 0.3")
+            shell(mgr, "APK=\$(pm path ${c.packageName} | head -n1 | cut -d: -f2); " +
                 "setsid nohup app_process -Djava.class.path=\$APK /system/bin --nice-name=vaultcalls_rec " +
-                "${RecorderServer::class.java.name} ${Prefs.secret(c)} ${c.applicationInfo.uid} >/dev/null 2>&1 &'"
-            val st = mgr.openStream("shell:$cmd")
-            try { st.openInputStream().readBytes() } catch (_: Throwable) {}
-            try { st.close() } catch (_: Throwable) {}
+                "${RecorderServer::class.java.name} ${Prefs.secret(c)} ${c.applicationInfo.uid} </dev/null >$LOG 2>&1 &")
             var ok = false
             for (i in 1..20) { Thread.sleep(300); if (RecorderClient.ping(c) == RecorderServer.VERSION) { ok = true; break } }
             AppState.helperRunning = ok
-            return if (ok) "" else "Helper start nahi hua"
+            return if (ok) "" else "Helper start nahi hua. " + shell(mgr, "tail -n 5 $LOG")
         } catch (t: Throwable) {
             return "ADB error: ${t.javaClass.simpleName}: ${t.message}"
         } finally { try { mgr.disconnect() } catch (_: Throwable) {} }

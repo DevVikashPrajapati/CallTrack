@@ -214,6 +214,13 @@ fun HomeScreen(goSettings: () -> Unit) {
                     }
                 }
             }
+            val waiting = if (tick >= 0) Uploads.pending(ctx) else 0
+            if (waiting > 0) item {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("$waiting recording upload hona baaki", color = Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { Uploads.sweep(ctx) }) { Text("Retry") }
+                }
+            }
             if (AppState.last.isNotEmpty()) item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), shape = RoundedCornerShape(20.dp)) {
                     Column(Modifier.padding(16.dp)) {
@@ -389,7 +396,7 @@ fun SettingsScreen() {
                 OutlinedTextField(token, { token = it }, label = { Text("App token (Vault > Profile)") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = { Prefs.save(ctx, url, token); status = "Saved" }) { Text("Save") }
+                    Button(onClick = { Prefs.save(ctx, url, token); Uploads.sweep(ctx); status = "Saved" }) { Text("Save") }
                     OutlinedButton(onClick = {
                         Prefs.save(ctx, url, token); status = "Testing..."
                         scope.launch {
@@ -404,7 +411,7 @@ fun SettingsScreen() {
         item {
             Column(Modifier.padding(16.dp)) {
                 Text("Audio source", color = Muted, fontSize = 13.sp)
-                listOf(4 to "Dono taraf (VOICE_CALL)", 3 to "Sirf samne wala (VOICE_DOWNLINK)", 2 to "Sirf aap (VOICE_UPLINK)", 1 to "Microphone (speaker par call)").forEach { (v, label) ->
+                listOf(4 to "Dono taraf (VOICE_CALL)", RecorderServer.SOURCE_MIX to "Dono taraf, alag capture karke mix", 3 to "Sirf samne wala (VOICE_DOWNLINK)", 2 to "Sirf aap (VOICE_UPLINK)", 1 to "Microphone (speaker par call)").forEach { (v, label) ->
                     Row(Modifier.fillMaxWidth().selectable(selected = source == v, onClick = { source = v; Prefs.setSource(ctx, v) }).padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(selected = source == v, onClick = { source = v; Prefs.setSource(ctx, v) })

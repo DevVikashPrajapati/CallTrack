@@ -13,6 +13,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent { VaultTheme { AppRoot() } }
         handleSetup(intent)
+        Thread { Uploads.sweep(applicationContext) }.start()
     }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleSetup(intent) }
@@ -27,7 +28,7 @@ class MainActivity : ComponentActivity() {
         setIntent(Intent(this, MainActivity::class.java))   // do not re-run on rotation
         AlertDialog.Builder(this).setTitle("Server connect karein?")
             .setMessage("Recordings is server par jayengi:\n$server\n\nSirf tabhi Allow karein jab aapne khud Vault se ye link kholi ho.")
-            .setPositiveButton("Allow") { _, _ -> Prefs.save(this, server, token); Toast.makeText(this, "Server aur token save ho gaye", Toast.LENGTH_LONG).show() }
+            .setPositiveButton("Allow") { _, _ -> Prefs.save(this, server, token); Uploads.sweep(this); Toast.makeText(this, "Server aur token save ho gaye", Toast.LENGTH_LONG).show() }
             .setNegativeButton("Cancel", null).show()
     }
 }

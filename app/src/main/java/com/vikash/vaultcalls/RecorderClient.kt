@@ -52,6 +52,7 @@ object RecorderClient {
         }
         fun begin() = t.start()
         fun stop(): String {
+            try { sock.shutdownInput(); sock.shutdownOutput() } catch (_: Throwable) {}
             try { sock.close() } catch (_: Throwable) {}
             try { t.join(2000) } catch (_: Throwable) {}
             try { raf.seek(0); raf.write(header(bytes, rate)); raf.close() } catch (_: Throwable) {}

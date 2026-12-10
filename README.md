@@ -1,22 +1,31 @@
 # Vault Calls (Android)
 
-Contacts dikhata hai, call lagata hai, call ke dauran mic se record karta hai, call khatam hone par recording
-aapke Vault server par upload karta hai (Calls tab mein dikhti hai) aur phone se delete kar deta hai.
+Contacts dikhata hai, call lagata hai, har call (incoming/outgoing) record karta hai, call khatam hote hi recording
+aapke Vault server par upload karta hai (Calls tab) aur server ke confirm karne ke baad phone se delete karta hai.
+Ek hi app hai, alag se Shizuku install nahi karna.
 
-## APK banana
-**GitHub Actions:** is folder ko ek (private) GitHub repo mein push karein. Actions tab > "Build APK" chalega,
-phir artifact `VaultCalls-debug-apk` download karein, zip kholkar `app-debug.apk` phone par install karein.
-**Android Studio:** folder open karein > Build > Build APK(s).
+## Kaise kaam karta hai
+| Hissa | File | Reference |
+|---|---|---|
+| Phone ke andar ADB client (wireless debugging, 127.0.0.1) | `AdbHelper.kt` | Shizuku |
+| Shell (uid 2000) helper jo call audio capture karta hai | `RecorderServer.kt`, `FakeContext.java` | ShizuCallRecorder, scrcpy |
+| Call detect, record start/stop | `CallMonitorService.kt` | |
+| AAC compress, upload, retry | `Aac.kt`, `Uploads.kt`, `UploadWorker.kt` | |
 
-## Setup
-1. Vault kholein > Profile > "Generate new token" > copy.
-2. App kholein > Server settings: URL `http://140.238.243.24`, token paste.
-3. Saari permissions Allow karein. Battery optimisation ko app ke liye "Unrestricted" kar dein.
+## Setup (ek baar)
+1. APK install karein, saari permissions Allow karein, battery ko "Unrestricted" karein.
+2. Wi-Fi + Developer options > Wireless debugging ON. App mein **Pair** dabakar 6 digit code notification mein likhein.
+3. Settings mein server URL aur token (Vault > Profile > Generate new token), phir **Test connection**.
+4. Home par Auto-record ON.
+
+Xiaomi/Poco: pairing ke baad bhi permission error aaye to Developer options mein "USB debugging (Security settings)"
+ON karein, aur app ko Autostart allow karein.
 
 ## Zaroori baatein
-- Android 10+ third-party apps ko call ki dusri taraf ki awaaz record nahi karne deta. App mic se record karti hai:
-  **speaker on** rakhein, warna sirf aapki awaaz aayegi. Kuch phones mein mic call ke dauran band ho sakta hai.
-- Auto-record ON dabane ke baad har incoming aur outgoing call record hoti hai (app band ho tab bhi, notification dikhegi). Phone restart ke baad ek baar app kholkar ON dabana padega.
-- Server abhi HTTP par hai: token aur recording bina encryption ke jaate hain. HTTPS lagane ke baad
-  `usesCleartextTraffic` hata dein.
-- Call recording ke liye samne wale ki sahmati zaroori hai. Play Store par aisi app allow nahi, sirf personal sideload.
+- Phone restart ke baad helper dobara start karna padta hai. Pehle successful Start ke baad app Wi-Fi milte hi
+  ye khud karne ki koshish karti hai (wireless debugging bhi khud ON karti hai).
+- Developer options mein "USB debugging" ON rakhein, taaki Wi-Fi chhodne par helper chalta rahe (phone par depend).
+- Call audio capture Android version aur phone maker par depend karta hai. Khamosh aaye to Settings mein
+  audio source badlein.
+- Server abhi HTTP par hai: token aur recording bina encryption ke jaate hain.
+- Samne wale ko batakar hi record karein. Sirf personal sideload ke liye.

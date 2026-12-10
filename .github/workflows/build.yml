@@ -21,5 +21,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk VaultCalls.apk
-          gh release delete latest --yes --cleanup-tag || true
-          gh release create latest VaultCalls.apk --title "Vault Calls APK" --notes "Latest debug build" --target ${{ github.sha }}
+          # main updates "latest"; any other branch goes to a separate "test" pre-release
+          if [ "$GITHUB_REF_NAME" = "main" ]; then TAG=latest; EXTRA=""; else TAG=test; EXTRA="--prerelease"; fi
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" VaultCalls.apk --title "Vault Calls APK ($TAG)" --notes "Debug build of $GITHUB_REF_NAME" --target ${{ github.sha }} $EXTRA

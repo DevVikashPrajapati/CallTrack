@@ -28,23 +28,30 @@ class UploadWorker(ctx: Context, p: WorkerParameters) : Worker(ctx, p) {
     }
 
     override fun doWork(): Result {
-        if (server.isEmpty() || token.isEmpty()) return Result.failure()
-        val path = inputData.getString("path") ?: return Result.failure()
-        val f = File(path)
+        if (server.isEmpty() || token.isEmpty()) return Result.failure()   // files stay; Uploads.sweep retries
+        val base = inputData.getString("base") ?: return Result.failure()
+        val dir = applicationContext.filesDir
+        val meta = File(dir, "$base.json")
+        if (!meta.exists()) return Result.success()
+        val wav = File(dir, "$base.wav"); val m4a = File(dir, "$base.m4a")
+        if (!m4a.exists() && wav.exists()) try { Aac.encode(wav, m4a); wav.delete() } catch (_: Exception) {}   // else upload the WAV
+        val f = if (m4a.exists()) m4a else wav
         return try {
-            var stored = Prefs.stored(applicationContext, path)
+            var stored = Prefs.stored(applicationContext, f.absolutePath)
             if (stored == null) {
-                if (!f.exists()) return Result.failure()
+                if (!f.exists()) { meta.delete(); return Result.failure() }
                 stored = upload(f)
-                Prefs.setStored(applicationContext, path, stored)
+                Prefs.setStored(applicationContext, f.absolutePath, stored)
             }
-            val j = JSONObject().put("contact_name", inputData.getString("name") ?: "").put("number", inputData.getString("number") ?: "unknown")
-                .put("direction", inputData.getString("direction") ?: "outgoing").put("started", inputData.getLong("started", System.currentTimeMillis()) / 1000.0)
-                .put("duration", inputData.getInt("duration", 0)).put("status", inputData.getString("status") ?: "").put("recording", stored)
+            val j = JSONObject(meta.readText()).put("recording", stored)
             val (code, _) = call("POST", "/vault/api/calls", j.toString().toByteArray(), true)
             if (code == 401) return Result.failure()           // token wrong/revoked: keep file, user must fix settings
-            if (code !in 200..299) return Result.retry()
-            f.delete(); Prefs.clearStored(applicationContext, path)   // confirmed on the server: remove from phone
+            if (code !in 200..299) {
+                if (code == 400) Prefs.clearStored(applicationContext, f.absolutePath)   // server lost the file: send again
+                return Result.retry()
+            }
+            f.delete(); meta.delete(); Prefs.clearStored(applicationContext, f.absolutePath)   // confirmed: remove from phone
+            AppState.last = "Recording server par upload ho gayi"
             Result.success()
         } catch (e: Exception) { Result.retry() }
     }

@@ -8,31 +8,32 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import android.provider.CallLog
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
-import androidx.work.Constraints
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
-import androidx.work.workDataOf
+import org.json.JSONObject
 import java.io.File
 
-/** Foreground service: watches the call state and records every call through the Shizuku service. */
+/** Foreground service: watches the call state and records every call through the shell helper. */
 class CallMonitorService : Service() {
     private var tm: TelephonyManager? = null
     private var cb: Any? = null
-    private val ui = Handler(Looper.getMainLooper())
     private var inCall = false
-    private var file: File? = null
-    private var startedAt = 0L
-    @Volatile private var started = false
-    @Volatile private var session: RecorderClient.Session? = null
+    private var current: Rec? = null
+    private var wifi: ConnectivityManager.NetworkCallback? = null
+
+    /** One call. [ended] and [session] are only touched while holding the object's lock. */
+    private class Rec(val file: File, val startedAt: Long) {
+        var ended = false
+        var session: RecorderClient.Session? = null
+    }
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -48,7 +49,8 @@ class CallMonitorService : Service() {
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) else startForeground(1, n)
         AppState.monitoring = true
         if (cb == null) listen()
-        if (Prefs.paired(this)) Thread { AdbHelper.startHelper(this) }.start()
+        if (wifi == null) watchWifi()   // also fires right away when Wi-Fi is already connected
+        Thread { Uploads.sweep(this) }.start()
         return START_STICKY
     }
 
@@ -71,39 +73,61 @@ class CallMonitorService : Service() {
         } catch (e: SecurityException) { AppState.last = "Phone permission nahi mili" }
     }
 
+    private fun watchWifi() {
+        val c = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (Prefs.paired(this@CallMonitorService)) Thread {
+                    val err = AdbHelper.startHelper(this@CallMonitorService)
+                    AppState.adbStatus = err
+                }.start()
+            }
+        }
+        try {
+            getSystemService(ConnectivityManager::class.java).registerNetworkCallback(
+                NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), c)
+            wifi = c
+        } catch (_: Exception) {}
+    }
+
     private fun onState(state: Int) {
         if (state == TelephonyManager.CALL_STATE_OFFHOOK && !inCall) { inCall = true; startRec() }
         else if (state == TelephonyManager.CALL_STATE_IDLE && inCall) { inCall = false; finishCall() }
     }
 
     private fun startRec() {
-        val f = File(filesDir, "call_${System.currentTimeMillis()}.wav")
-        file = f; startedAt = System.currentTimeMillis(); started = false
+        val rec = Rec(File(filesDir, "call_${System.currentTimeMillis()}.wav"), System.currentTimeMillis())
+        current = rec
+        AppState.recording = true   // set before the file exists, so the upload sweep leaves it alone
         Thread {
             if (RecorderClient.ping(this) < 0 && Prefs.paired(this)) AdbHelper.startHelper(this)
-            val (ses, err) = RecorderClient.start(this, f, Prefs.source(this), 16000)
-            if (ses == null) { AppState.last = "Recording start nahi hui: $err. Home mein Phone helper check karein"; return@Thread }
-            session = ses; started = true; AppState.recording = true; AppState.last = "Recording chal rahi hai..."
+            if (synchronized(rec) { rec.ended }) return@Thread   // call already over: never start recording
+            val (ses, err) = RecorderClient.start(this, rec.file, Prefs.source(this), 16000)
+            if (ses == null) {
+                AppState.recording = false
+                AppState.last = "Recording start nahi hui: $err. Home mein Phone helper check karein"
+                return@Thread
+            }
+            val late = synchronized(rec) { if (rec.ended) true else { rec.session = ses; false } }
+            if (late) { ses.stop(); rec.file.delete() } else AppState.last = "Recording chal rahi hai..."
         }.start()
     }
 
     private fun finishCall() {
         val endedAt = System.currentTimeMillis()
-        val f = file; file = null
-        var result = ""
-        if (started) {
-            try { result = session?.stop() ?: "" } catch (_: Exception) {}
-            session = null
-            started = false; AppState.recording = false
-        }
+        val rec = current ?: return
+        current = null
         val (pName, pNum) = Prefs.pending(this)
-        ui.postDelayed({
-            var dur = ((endedAt - startedAt) / 1000).toInt()
-            var begin = startedAt; var number = ""; var name = ""; var direction = "outgoing"
+        Thread {
+            val session = synchronized(rec) { rec.ended = true; rec.session }
+            val result = session?.stop() ?: ""
+            AppState.recording = false
+            Thread.sleep(1500)   // give the system time to write the call log
+            var dur = ((endedAt - rec.startedAt) / 1000).toInt()
+            var begin = rec.startedAt; var number = ""; var name = ""; var direction = "outgoing"
             try {
                 contentResolver.query(CallLog.Calls.CONTENT_URI,
                     arrayOf(CallLog.Calls.DURATION, CallLog.Calls.DATE, CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.CACHED_NAME),
-                    null, null, "${CallLog.Calls.DATE} DESC LIMIT 1")?.use {
+                    "${CallLog.Calls.DATE} >= ?", arrayOf((rec.startedAt - 120_000).toString()), "${CallLog.Calls.DATE} DESC")?.use {
                     if (it.moveToFirst()) {
                         dur = it.getInt(0); begin = it.getLong(1); number = it.getString(2) ?: ""
                         direction = if (it.getInt(3) == CallLog.Calls.INCOMING_TYPE) "incoming" else "outgoing"
@@ -114,27 +138,25 @@ class CallMonitorService : Service() {
             if (name.isEmpty() && pNum.isNotEmpty() && number.takeLast(8) == pNum.filter { c -> c.isDigit() }.takeLast(8)) name = pName
             if (number.isEmpty()) number = "unknown"
             val peak = Regex("peak=(\\d+)").find(result)?.groupValues?.get(1)?.toIntOrNull() ?: -1
-            val size = f?.length() ?: 0
-            if (f != null && size > 2000) {
-                AppState.last = when {
-                    peak in 0..40 -> "Recording hui lekin khamosh hai (peak $peak). Settings mein audio source badal kar dekhein."
-                    else -> "Recording upload ho rahi hai (${size / 1024} KB)"
-                }
-                val req = OneTimeWorkRequestBuilder<UploadWorker>()
-                    .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-                    .setInputData(workDataOf("path" to f.absolutePath, "name" to name, "number" to number, "direction" to direction,
-                        "started" to begin, "duration" to dur, "status" to if (dur > 0) "answered" else "not_answered"))
-                    .build()
-                WorkManager.getInstance(this).enqueue(req)
-            } else {
-                f?.delete()
-                if (AppState.last.startsWith("Recording chal")) AppState.last = "Recording khaali rahi, upload nahi hua"
+            val size = rec.file.length()
+            if (session != null && size > 2000) {
+                AppState.last = if (peak in 0..40) "Recording hui lekin khamosh hai (peak $peak). Settings mein audio source badal kar dekhein."
+                    else "Recording upload ho rahi hai"
+                Uploads.add(this, rec.file, JSONObject().put("contact_name", name).put("number", number).put("direction", direction)
+                    .put("started", begin / 1000.0).put("duration", dur).put("status", if (dur > 0) "answered" else "not_answered"))
+            } else if (session != null) {
+                rec.file.delete()
+                AppState.last = "Recording khaali rahi, upload nahi hua"
             }
-        }, 1500)
+        }.start()
     }
 
     override fun onDestroy() {
         AppState.monitoring = false
+        // switched off in the middle of a call: stop the recorder too
+        if (inCall) { inCall = false; finishCall() }
+        try { wifi?.let { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } } catch (_: Exception) {}
+        wifi = null
         try {
             if (Build.VERSION.SDK_INT >= 31) (cb as? TelephonyCallback)?.let { tm?.unregisterTelephonyCallback(it) }
             else @Suppress("DEPRECATION") (cb as? PhoneStateListener)?.let { tm?.listen(it, PhoneStateListener.LISTEN_NONE) }
