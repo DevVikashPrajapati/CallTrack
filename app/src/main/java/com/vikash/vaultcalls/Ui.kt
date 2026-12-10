@@ -375,7 +375,7 @@ fun CallsScreen() {
 fun SettingsScreen() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var url by remember { mutableStateOf(Prefs.server(ctx).ifEmpty { "http://140.238.243.24" }) }
+    var url by remember { mutableStateOf(Prefs.server(ctx)) }
     var token by remember { mutableStateOf(Prefs.token(ctx)) }
     var status by remember { mutableStateOf("") }
     var source by remember { mutableIntStateOf(Prefs.source(ctx)) }

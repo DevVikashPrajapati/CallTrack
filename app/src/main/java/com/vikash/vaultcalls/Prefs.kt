@@ -3,8 +3,10 @@ package com.vikash.vaultcalls
 import android.content.Context
 
 object Prefs {
+    const val DEFAULT_SERVER = "http://140.238.243.24"   // not a secret; the token is never stored in the code
+
     private fun sp(c: Context) = c.getSharedPreferences("vault", Context.MODE_PRIVATE)
-    fun server(c: Context) = sp(c).getString("server", "")!!
+    fun server(c: Context) = sp(c).getString("server", DEFAULT_SERVER)!!
     fun token(c: Context) = sp(c).getString("token", "")!!
     fun save(c: Context, server: String, token: String) =
         sp(c).edit().putString("server", server.trim().trimEnd('/')).putString("token", token.trim()).apply()
