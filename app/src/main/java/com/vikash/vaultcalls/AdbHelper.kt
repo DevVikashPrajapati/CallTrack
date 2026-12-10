@@ -8,6 +8,7 @@ import android.app.RemoteInput
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
@@ -18,6 +19,12 @@ import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import java.io.File
 import java.math.BigInteger
+import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.PrivateKey
@@ -118,6 +125,50 @@ object AdbHelper {
         } catch (t: Throwable) { "Pairing error: ${t.javaClass.simpleName}: ${t.message}" }
     }
 
+    private fun wifiIp(c: Context): String? = try {
+        val cm = c.getSystemService(ConnectivityManager::class.java)
+        cm.getLinkProperties(cm.activeNetwork)?.linkAddresses?.map { it.address }?.firstOrNull { it is Inet4Address }?.hostAddress
+    } catch (_: Throwable) { null }
+
+    @Suppress("DEPRECATION")
+    private fun discoverConnect(c: Context, ms: Long): Pair<String, Int>? {
+        val m = c.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
+        val latch = CountDownLatch(1)
+        var res: Pair<String, Int>? = null
+        val l = object : NsdManager.DiscoveryListener {
+            override fun onDiscoveryStarted(t: String) {}
+            override fun onDiscoveryStopped(t: String) {}
+            override fun onStartDiscoveryFailed(t: String, e: Int) { latch.countDown() }
+            override fun onStopDiscoveryFailed(t: String, e: Int) {}
+            override fun onServiceLost(i: NsdServiceInfo) {}
+            override fun onServiceFound(i: NsdServiceInfo) {
+                try {
+                    m.resolveService(i, object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(s: NsdServiceInfo, e: Int) {}
+                        override fun onServiceResolved(s: NsdServiceInfo) { res = (s.host?.hostAddress ?: "") to s.port; latch.countDown() }
+                    })
+                } catch (_: Throwable) {}
+            }
+        }
+        try { m.discoverServices("_adb-tls-connect._tcp", NsdManager.PROTOCOL_DNS_SD, l) } catch (_: Throwable) { return null }
+        latch.await(ms, TimeUnit.MILLISECONDS)
+        try { m.stopServiceDiscovery(l) } catch (_: Throwable) {}
+        return res
+    }
+
+    /** Ports that accept a connection on [ip] in the range wireless debugging normally picks from. */
+    private fun scanPorts(ip: String): List<Int> {
+        val open = java.util.Collections.synchronizedList(ArrayList<Int>())
+        val pool = Executors.newFixedThreadPool(128)
+        for (port in 30000..50000) pool.execute {
+            try { Socket().use { it.connect(InetSocketAddress(ip, port), 300); open.add(port) } } catch (_: Throwable) {}
+        }
+        pool.shutdown(); pool.awaitTermination(60, TimeUnit.SECONDS)
+        return open.sorted()
+    }
+
+    private fun tryConnect(m: AdbMgr, host: String, port: Int): Boolean = try { m.connect(host, port) } catch (_: Throwable) { false }
+
     /** Connects over wireless debugging and starts the shell helper unless it is already running. Blocking. */
     fun startHelper(ctx: Context): String {
         val c = ctx.applicationContext
@@ -126,7 +177,15 @@ object AdbHelper {
         if (v >= 0) { RecorderClient.quit(c); Thread.sleep(500) }
         val mgr = AdbMgr.get(c)
         try {
-            if (!mgr.isConnected && !mgr.connectTls(c, 15000L)) return "Wireless debugging se connect nahi hua. Wi-Fi aur Wireless debugging ON hain?"
+            if (!mgr.isConnected) {
+                var ok = false
+                val ip = wifiIp(c)
+                val found = discoverConnect(c, 4000)
+                if (found != null) ok = tryConnect(mgr, if (found.first.isEmpty() || found.first.contains(':')) (ip ?: found.first) else found.first, found.second)
+                if (!ok && ip != null) for (port in scanPorts(ip)) { if (tryConnect(mgr, ip, port)) { ok = true; break } }
+                if (!ok) ok = try { mgr.connectTls(c, 8000L) } catch (_: Throwable) { false }
+                if (!ok) return "Wireless debugging se connect nahi hua. Wi-Fi aur Wireless debugging ON hain? (ip=$ip)"
+            }
             val cmd = "sh -c 'APK=\$(pm path ${c.packageName} | head -n1 | cut -d: -f2); " +
                 "setsid nohup app_process -Djava.class.path=\$APK /system/bin --nice-name=vaultcalls_rec " +
                 "${RecorderServer::class.java.name} ${Prefs.secret(c)} ${c.applicationInfo.uid} >/dev/null 2>&1 &'"
