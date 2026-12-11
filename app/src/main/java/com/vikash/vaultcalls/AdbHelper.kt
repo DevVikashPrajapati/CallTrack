@@ -222,11 +222,13 @@ object AdbHelper {
             shell(mgr, "pkill -x vaultcalls_rec; sleep 0.3")
             shell(mgr, "APK=\$(pm path ${c.packageName} | head -n1 | cut -d: -f2); " +
                 "setsid nohup app_process -Djava.class.path=\$APK /system/bin --nice-name=vaultcalls_rec " +
-                "${RecorderServer::class.java.name} ${Prefs.secret(c)} ${c.applicationInfo.uid} </dev/null >$LOG 2>&1 &")
+                "${RecorderServer::class.java.name} ${Prefs.secret(c)} </dev/null >$LOG 2>&1 & sleep 2")   // closing the stream at once can kill it before it detaches
             var ok = false
             for (i in 1..20) { Thread.sleep(300); if (RecorderClient.ping(c) == RecorderServer.VERSION) { ok = true; break } }
             AppState.helperRunning = ok
-            return if (ok) "" else "Helper start nahi hua. " + shell(mgr, "tail -n 5 $LOG")
+            return if (ok) "" else "Helper start nahi hua.\napp: ${RecorderClient.lastError}" +
+                "\nprocess: " + shell(mgr, "pidof vaultcalls_rec || echo nahi chal raha") +
+                "\nlog: " + shell(mgr, "tail -n 6 $LOG 2>&1")
         } catch (t: Throwable) {
             return "ADB error: ${t.javaClass.simpleName}: ${t.message}"
         } finally { try { mgr.disconnect() } catch (_: Throwable) {} }

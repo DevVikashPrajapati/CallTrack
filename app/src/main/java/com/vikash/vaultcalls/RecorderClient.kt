@@ -1,33 +1,46 @@
 package com.vikash.vaultcalls
 
 import android.content.Context
-import android.net.LocalSocket
-import android.net.LocalSocketAddress
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.RandomAccessFile
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.security.SecureRandom
 
 object RecorderClient {
-    private fun open(ctx: Context): Triple<LocalSocket, DataInputStream, DataOutputStream> {
-        val s = LocalSocket()
-        s.connect(LocalSocketAddress(RecorderServer.SOCKET, LocalSocketAddress.Namespace.ABSTRACT))
-        val out = DataOutputStream(s.outputStream)
-        out.writeUTF(Prefs.secret(ctx))
-        return Triple(s, DataInputStream(s.inputStream), out)
+    /** Why the last attempt to reach the helper failed; shown when the helper does not start. */
+    @Volatile var lastError = ""
+
+    private fun open(ctx: Context): Triple<Socket, DataInputStream, DataOutputStream> {
+        val s = Socket()
+        try {
+            s.connect(InetSocketAddress("127.0.0.1", RecorderServer.PORT), 1000)
+            s.soTimeout = 8000
+            val inp = DataInputStream(s.getInputStream()); val out = DataOutputStream(s.getOutputStream())
+            val secret = Prefs.secret(ctx)
+            val theirs = ByteArray(16).also { inp.readFully(it) }
+            val mine = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            out.write(mine); out.write(RecorderServer.proof(secret, "app", theirs)); out.flush()
+            val answer = ByteArray(32).also { inp.readFully(it) }
+            check(MessageDigest.isEqual(answer, RecorderServer.proof(secret, "helper", mine))) { "port par koi aur process hai" }
+            return Triple(s, inp, out)
+        } catch (t: Throwable) { s.close(); throw t }
     }
 
     /** Version of the running helper, or -1 if it is not running. */
     fun ping(ctx: Context): Int = try {
         val (s, inp, out) = open(ctx)
         try { out.writeByte('P'.code); out.flush(); inp.readInt() } finally { s.close() }
-    } catch (_: Throwable) { -1 }
+    } catch (t: Throwable) { lastError = "${t.javaClass.simpleName}: ${t.message}"; -1 }
 
     fun quit(ctx: Context) { try { val (s, inp, out) = open(ctx); out.writeByte('Q'.code); out.flush(); try { inp.readInt() } catch (_: Throwable) {}; s.close() } catch (_: Throwable) {} }
 
-    class Session(private val sock: LocalSocket, private val inp: DataInputStream, private val file: File, private val rate: Int) {
+    class Session(private val sock: Socket, private val inp: DataInputStream, private val file: File, private val rate: Int) {
         @Volatile var bytes = 0L
         @Volatile var peak = 0
         private val raf = RandomAccessFile(file, "rw")
@@ -65,7 +78,7 @@ object RecorderClient {
         val (s, inp, out) = open(ctx)
         out.writeByte('R'.code); out.writeInt(source); out.writeInt(rate); out.flush()
         val reply = inp.readUTF()
-        if (reply == "OK") Session(s, inp, file, rate).also { it.begin() } to "" else { s.close(); null to reply }
+        if (reply == "OK") { s.soTimeout = 0; Session(s, inp, file, rate).also { it.begin() } to "" } else { s.close(); null to reply }
     } catch (t: Throwable) { null to "Helper se connect nahi hua (${t.javaClass.simpleName})" }
 
     private fun header(len: Long, rate: Int): ByteArray {

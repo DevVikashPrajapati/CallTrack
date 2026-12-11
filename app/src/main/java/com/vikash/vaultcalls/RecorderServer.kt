@@ -4,21 +4,28 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
-import android.net.LocalServerSocket
-import android.net.LocalSocket
 import android.os.Build
 import android.os.Looper
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Helper process started over ADB (so it runs with the shell identity, uid 2000). The shell is allowed to open the
- * call audio sources that normal apps cannot. The app connects over a local socket, proves it knows the secret and
- * has the right uid, and receives raw 16-bit mono PCM which it stores itself.
+ * call audio sources that normal apps cannot. The app connects over loopback, both sides prove they know the
+ * secret, and the app receives raw 16-bit mono PCM which it stores itself.
  */
 object RecorderServer {
-    const val SOCKET = "vaultcalls_rec"
-    const val VERSION = 2
+    /** TCP on loopback: SELinux does not let an app connect to a unix socket owned by a shell process. */
+    const val PORT = 28765
+    const val VERSION = 3
     /** Not an Android source: record VOICE_UPLINK and VOICE_DOWNLINK separately and mix them. */
     const val SOURCE_MIX = 100
     private val lock = Any()
@@ -44,25 +51,42 @@ object RecorderServer {
         at.getDeclaredMethod("getSystemContext").apply { isAccessible = true }.invoke(thread) as Context
     } catch (t: Throwable) { println("context: $t"); null }
 
-    @JvmStatic
-    fun main(args: Array<String>) {
-        val secret = args[0]; val uid = args[1].toInt()
-        try { Looper.prepareMainLooper() } catch (_: Throwable) {}
-        val server = LocalServerSocket(SOCKET)
-        while (true) { val s = server.accept(); Thread { handle(s, secret, uid) }.start() }
+    /** Proves knowledge of the shared secret without sending it, so another app on the port learns nothing. */
+    fun proof(secret: String, who: String, nonce: ByteArray): ByteArray = Mac.getInstance("HmacSHA256").run {
+        init(SecretKeySpec(secret.toByteArray(), "HmacSHA256"))
+        update(who.toByteArray())
+        doFinal(nonce)
     }
 
-    private fun handle(s: LocalSocket, secret: String, uid: Int) {
+    @JvmStatic
+    fun main(args: Array<String>) {
+        // app_process sends crashes only to logcat; print them so the app can show the reason
+        Thread.setDefaultUncaughtExceptionHandler { _, e -> println("crash: $e"); e.printStackTrace(System.out); Runtime.getRuntime().halt(1) }
+        val secret = args[0]
+        try { Looper.prepareMainLooper() } catch (_: Throwable) {}
+        val server = ServerSocket()
+        server.reuseAddress = true
+        server.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), PORT))
+        println("ready on $PORT, uid ${android.os.Process.myUid()}")
+        while (true) { val s = server.accept(); Thread { handle(s, secret) }.start() }
+    }
+
+    private fun handle(s: Socket, secret: String) {
         try {
-            if (s.peerCredentials.uid != uid) return
-            val inp = DataInputStream(s.inputStream); val out = DataOutputStream(s.outputStream)
-            if (inp.readUTF() != secret) return
+            s.soTimeout = 5000
+            val inp = DataInputStream(s.getInputStream()); val out = DataOutputStream(s.getOutputStream())
+            val mine = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            out.write(mine); out.flush()
+            val theirs = ByteArray(16).also { inp.readFully(it) }
+            val answer = ByteArray(32).also { inp.readFully(it) }
+            if (!MessageDigest.isEqual(answer, proof(secret, "app", mine))) return
+            out.write(proof(secret, "helper", theirs)); out.flush()
             when (inp.readByte().toInt().toChar()) {
                 'P' -> { out.writeInt(VERSION); out.flush() }
                 'Q' -> { out.writeInt(1); out.flush(); Runtime.getRuntime().halt(0) }
                 'R' -> record(inp.readInt(), inp.readInt(), out)
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) { println("client: $t")
         } finally { try { s.close() } catch (_: Throwable) {} }
     }
 
