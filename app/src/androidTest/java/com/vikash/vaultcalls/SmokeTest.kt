@@ -72,13 +72,14 @@ class SmokeTest {
         Prefs.setAuto(ctx, true)
         shell(AdbHelper.launchCommand(ctx.packageName, Prefs.secret(ctx)))
         try {
-            shell("am start -a android.intent.action.CALL -d tel:5551234")
+            val dial = shell("am start -a android.intent.action.CALL -d tel:5551234 2>&1")
             Thread.sleep(8000)
+            val during = shell("dumpsys telephony.registry | grep -m4 mCallState; dumpsys activity activities | grep -m3 topResumedActivity")
             shell("input keyevent KEYCODE_ENDCALL")
             var done = false
             for (i in 1..30) { done = Uploads.pending(ctx) > 0; if (done) break; Thread.sleep(500) }
             val events = File(ctx.filesDir, "events.log").let { if (it.exists()) it.readText() else "(none)" }
-            assertTrue("call was not recorded. events:\n$events", done)
+            assertTrue("call was not recorded. dial: $dial\nduring call: $during\nevents:\n$events", done)
             assertTrue("recording too small. events:\n$events",
                 ctx.filesDir.listFiles()!!.any { it.name.startsWith("call_") && it.extension == "wav" && it.length() > 16000 })
         } finally {
