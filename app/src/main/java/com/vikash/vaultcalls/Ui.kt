@@ -210,6 +210,10 @@ fun HomeScreen(goSettings: () -> Unit) {
                                 scope.launch { val e = withContext(Dispatchers.IO) { AdbHelper.startHelper(ctx) }; AppState.adbStatus = e; starting = false }
                             } else showPair = true
                         }
+                        val unrestricted = remember(tick) { ctx.getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName) }
+                        StepRow("Battery", "Unrestricted rakhein (Xiaomi par App info mein Autostart bhi ON)", unrestricted, "Allow") {
+                            ctx.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + ctx.packageName)))
+                        }
                         StepRow("Server", if (serverOk) Prefs.server(ctx) else "Server URL aur token daalein", serverOk, "Set up") { goSettings() }
                     }
                 }
@@ -228,6 +232,14 @@ fun HomeScreen(goSettings: () -> Unit) {
                         Text(AppState.last, fontSize = 14.sp)
                     }
                 }
+            }
+            item {
+                var sent by remember { mutableStateOf("") }
+                OutlinedButton(onClick = {
+                    sent = "Bhej rahe hain..."
+                    scope.launch { val e = withContext(Dispatchers.IO) { Report.send(ctx) }; sent = if (e.isEmpty()) "✓ Report server par gayi" else "✗ $e" }
+                }) { Text("Send report") }
+                if (sent.isNotEmpty()) Text(sent, color = Muted, fontSize = 12.sp)
             }
             item {
                 Text("Samne wale ki sahmati ke bina call record karna theek nahi hai. Server abhi HTTP par hai, HTTPS lagana baaki hai.",

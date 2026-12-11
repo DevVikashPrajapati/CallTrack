@@ -48,6 +48,7 @@ class CallMonitorService : Service() {
             .setContentIntent(open).setOngoing(true).build()
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) else startForeground(1, n)
         AppState.monitoring = true
+        if (cb == null) Report.event(this, "service start")
         if (cb == null) listen()
         if (wifi == null) watchWifi()   // also fires right away when Wi-Fi is already connected
         Thread { Uploads.sweep(this) }.start()
@@ -70,7 +71,7 @@ class CallMonitorService : Service() {
                 }
                 cb = l; @Suppress("DEPRECATION") t.listen(l, PhoneStateListener.LISTEN_CALL_STATE)
             }
-        } catch (e: SecurityException) { AppState.last = "Phone permission nahi mili" }
+        } catch (e: SecurityException) { AppState.last = "Phone permission nahi mili"; Report.event(this, "listener BLOCKED: ${e.message}") }
     }
 
     private fun watchWifi() {
@@ -90,6 +91,7 @@ class CallMonitorService : Service() {
     }
 
     private fun onState(state: Int) {
+        Report.event(this, "state " + when (state) { 0 -> "IDLE"; 1 -> "RINGING"; 2 -> "OFFHOOK"; else -> "$state" })
         if (state == TelephonyManager.CALL_STATE_OFFHOOK && !inCall) { inCall = true; startRec() }
         else if (state == TelephonyManager.CALL_STATE_IDLE && inCall) { inCall = false; finishCall() }
     }
@@ -102,9 +104,11 @@ class CallMonitorService : Service() {
             if (RecorderClient.ping(this) < 0 && Prefs.paired(this)) AdbHelper.startHelper(this)
             if (synchronized(rec) { rec.ended }) return@Thread   // call already over: never start recording
             val (ses, err) = RecorderClient.start(this, rec.file, Prefs.source(this), 16000)
+            Report.event(this, if (ses == null) "recording FAILED: $err" else "recording started, source ${Prefs.source(this)}")
             if (ses == null) {
                 AppState.recording = false
                 AppState.last = "Recording start nahi hui: $err. Home mein Phone helper check karein"
+                Report.send(this)
                 return@Thread
             }
             val late = synchronized(rec) { if (rec.ended) true else { rec.session = ses; false } }
@@ -139,6 +143,7 @@ class CallMonitorService : Service() {
             if (number.isEmpty()) number = "unknown"
             val peak = Regex("peak=(\\d+)").find(result)?.groupValues?.get(1)?.toIntOrNull() ?: -1
             val size = rec.file.length()
+            Report.event(this, "call ended: recorder=${session != null} bytes=$size peak=$peak")
             if (session != null && size > 2000) {
                 AppState.last = if (peak in 0..40) "Recording hui lekin khamosh hai (peak $peak). Settings mein audio source badal kar dekhein."
                     else "Recording upload ho rahi hai"
@@ -148,6 +153,7 @@ class CallMonitorService : Service() {
                 rec.file.delete()
                 AppState.last = "Recording khaali rahi, upload nahi hua"
             }
+            if (session == null || size <= 2000 || peak in 0..40) Report.send(this)
         }.start()
     }
 

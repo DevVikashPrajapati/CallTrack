@@ -52,8 +52,9 @@ class UploadWorker(ctx: Context, p: WorkerParameters) : Worker(ctx, p) {
             }
             f.delete(); meta.delete(); Prefs.clearStored(applicationContext, f.absolutePath)   // confirmed: remove from phone
             AppState.last = "Recording server par upload ho gayi"
+            Report.event(applicationContext, "upload ok")
             Result.success()
-        } catch (e: Exception) { Result.retry() }
+        } catch (e: Exception) { Report.event(applicationContext, "upload retry: ${e.message}"); Result.retry() }
     }
 
     private fun upload(f: File): String {

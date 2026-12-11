@@ -14,6 +14,8 @@ class MainActivity : ComponentActivity() {
         setContent { VaultTheme { AppRoot() } }
         handleSetup(intent)
         Thread { Uploads.sweep(applicationContext) }.start()
+        if (Prefs.auto(this) && !AppState.monitoring)
+            try { androidx.core.content.ContextCompat.startForegroundService(this, Intent(this, CallMonitorService::class.java)) } catch (_: Exception) {}
     }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleSetup(intent) }

@@ -38,6 +38,11 @@ object RecorderClient {
         try { out.writeByte('P'.code); out.flush(); inp.readInt() } finally { s.close() }
     } catch (t: Throwable) { lastError = "${t.javaClass.simpleName}: ${t.message}"; -1 }
 
+    fun log(ctx: Context): String = try {
+        val (s, inp, out) = open(ctx)
+        try { out.writeByte('L'.code); out.flush(); inp.readUTF() } finally { s.close() }
+    } catch (t: Throwable) { "${t.javaClass.simpleName}: ${t.message}" }
+
     fun quit(ctx: Context) { try { val (s, inp, out) = open(ctx); out.writeByte('Q'.code); out.flush(); try { inp.readInt() } catch (_: Throwable) {}; s.close() } catch (_: Throwable) {} }
 
     class Session(private val sock: Socket, private val inp: DataInputStream, private val file: File, private val rate: Int) {

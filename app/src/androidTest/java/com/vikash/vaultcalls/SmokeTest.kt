@@ -63,6 +63,32 @@ class SmokeTest {
     }
 
     @Test
+    fun aCallIsDetectedAndRecorded() {
+        for (p in listOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.CALL_PHONE, Manifest.permission.READ_CONTACTS)) instrumentation.uiAutomation.grantRuntimePermission(ctx.packageName, p)
+        ctx.filesDir.listFiles()?.filter { it.name.startsWith("call_") }?.forEach { it.delete() }
+        Prefs.save(ctx, Prefs.DEFAULT_SERVER, "")            // no token: nothing is uploaded, files stay
+        Prefs.setSource(ctx, MediaRecorder.AudioSource.MIC)  // an emulator has no call audio path
+        Prefs.setAuto(ctx, true)
+        shell(AdbHelper.launchCommand(ctx.packageName, Prefs.secret(ctx)))
+        try {
+            shell("am start -a android.intent.action.CALL -d tel:5551234")
+            Thread.sleep(8000)
+            shell("input keyevent KEYCODE_ENDCALL")
+            var done = false
+            for (i in 1..30) { done = Uploads.pending(ctx) > 0; if (done) break; Thread.sleep(500) }
+            val events = File(ctx.filesDir, "events.log").let { if (it.exists()) it.readText() else "(none)" }
+            assertTrue("call was not recorded. events:\n$events", done)
+            assertTrue("recording too small. events:\n$events",
+                ctx.filesDir.listFiles()!!.any { it.name.startsWith("call_") && it.extension == "wav" && it.length() > 16000 })
+        } finally {
+            Prefs.setAuto(ctx, false)
+            ctx.startService(android.content.Intent(ctx, CallMonitorService::class.java).putExtra("stop", true))
+            RecorderClient.quit(ctx)
+        }
+    }
+
+    @Test
     fun recordingIsCompressedToAac() {
         val wav = File(ctx.filesDir, "tone.wav")
         // 44-byte header (skipped by the encoder) and two seconds of a square wave

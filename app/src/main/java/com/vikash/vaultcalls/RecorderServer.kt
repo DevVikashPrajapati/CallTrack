@@ -25,7 +25,7 @@ import javax.crypto.spec.SecretKeySpec
 object RecorderServer {
     /** TCP on loopback: SELinux does not let an app connect to a unix socket owned by a shell process. */
     const val PORT = 28765
-    const val VERSION = 3
+    const val VERSION = 4
     /** Not an Android source: record VOICE_UPLINK and VOICE_DOWNLINK separately and mix them. */
     const val SOURCE_MIX = 100
     private val lock = Any()
@@ -48,7 +48,19 @@ object RecorderServer {
             bindClass.getDeclaredField("appInfo").apply { isAccessible = true }.set(bind, info)
             field("mBoundApplication").set(thread, bind)
         } catch (t: Throwable) { println("appInfo: $t") }
-        at.getDeclaredMethod("getSystemContext").apply { isAccessible = true }.invoke(thread) as Context
+        // Android 12+: audio code reads the configuration controller
+        if (Build.VERSION.SDK_INT >= 31) try {
+            val internal = Class.forName("android.app.ActivityThreadInternal")
+            val controller = Class.forName("android.app.ConfigurationController").getDeclaredConstructor(internal)
+                .apply { isAccessible = true }.newInstance(thread)
+            field("mConfigurationController").set(thread, controller)
+        } catch (t: Throwable) { println("configController: $t") }
+        val system = at.getDeclaredMethod("getSystemContext").apply { isAccessible = true }.invoke(thread) as Context
+        try {
+            val app = android.app.Instrumentation.newApplication(android.app.Application::class.java, FakeContext(system))
+            field("mInitialApplication").set(thread, app)
+        } catch (t: Throwable) { println("initialApplication: $t") }
+        system
     } catch (t: Throwable) { println("context: $t"); null }
 
     /** Proves knowledge of the shared secret without sending it, so another app on the port learns nothing. */
@@ -85,6 +97,7 @@ object RecorderServer {
                 'P' -> { out.writeInt(VERSION); out.flush() }
                 'Q' -> { out.writeInt(1); out.flush(); Runtime.getRuntime().halt(0) }
                 'R' -> record(inp.readInt(), inp.readInt(), out)
+                'L' -> { out.writeUTF(try { java.io.File(AdbHelper.LOG).readText().takeLast(4000) } catch (e: Exception) { e.toString() }); out.flush() }
             }
         } catch (t: Throwable) { println("client: $t")
         } finally { try { s.close() } catch (_: Throwable) {} }
