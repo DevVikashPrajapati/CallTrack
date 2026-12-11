@@ -128,7 +128,13 @@ object AdbHelper {
     }
 
     private const val LOOPBACK = "127.0.0.1"
-    private const val LOG = "/data/local/tmp/vaultcalls_rec.log"
+    const val LOG = "/data/local/tmp/vaultcalls_rec.log"
+
+    /** Shell script that starts the helper; the emulator test runs exactly this too. */
+    fun launchCommand(pkg: String, secret: String) =
+        "APK=\$(pm path $pkg | head -n1 | cut -d: -f2); " +
+            "setsid nohup app_process -Djava.class.path=\$APK /system/bin --nice-name=vaultcalls_rec " +
+            "${RecorderServer::class.java.name} $secret </dev/null >$LOG 2>&1 & sleep 2"   // sleep: let it detach
 
     /** True if something on THIS phone already listens on the port (rejects other devices found over mDNS). */
     private fun listening(port: Int): Boolean = try {
@@ -220,9 +226,7 @@ object AdbHelper {
             shell(mgr, "pm grant ${c.packageName} android.permission.WRITE_SECURE_SETTINGS 2>&1")
             // a helper left over from an older install would still own the socket
             shell(mgr, "pkill -x vaultcalls_rec; sleep 0.3")
-            shell(mgr, "APK=\$(pm path ${c.packageName} | head -n1 | cut -d: -f2); " +
-                "setsid nohup app_process -Djava.class.path=\$APK /system/bin --nice-name=vaultcalls_rec " +
-                "${RecorderServer::class.java.name} ${Prefs.secret(c)} </dev/null >$LOG 2>&1 & sleep 2")   // closing the stream at once can kill it before it detaches
+            shell(mgr, launchCommand(c.packageName, Prefs.secret(c)))
             var ok = false
             for (i in 1..20) { Thread.sleep(300); if (RecorderClient.ping(c) == RecorderServer.VERSION) { ok = true; break } }
             AppState.helperRunning = ok
